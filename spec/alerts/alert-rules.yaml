@@ -1,0 +1,450 @@
+# =============================================================================
+# FNMS — ทะเบียนกฎการแจ้งเตือน 24 กฎ
+# อ้างอิง: docs/11-alerting.md
+#
+# หลักการที่บังคับกับทุกกฎ
+#   - ทุกกฎต้องมี legalBasis หรือ serviceRationale อย่างใดอย่างหนึ่ง
+#   - กฎประเภท ENFORCEMENT ต้องมี requiresOfficerApproval: true
+#   - ทุกข้อความต้องมีครบ 5 ส่วน (whatHappened / whyItMatters / whatToDo / byWhen / consequence)
+#   - ทุกกฎต้องระบุ actionable: true พร้อม actionUrl หรืออธิบายว่าทำไมไม่มี
+# =============================================================================
+
+version: "1.0.0-draft"
+
+defaults:
+  languages: [th, en, my, km, lo, vi]
+  quietHours:
+    start: "22:00"
+    end: "07:00"
+    timezone: subjectLocal
+    exemptSeverities: [CRITICAL]
+  frequencyCap:
+    maxPerWeek: 3
+    exemptSeverities: [HIGH, CRITICAL]
+  bundling:
+    windowDays: 7
+    enabled: true
+  escalation:
+    - channel: PUSH
+      waitHours: 24
+      waitHoursIfCritical: 2
+    - channel: SMS
+      waitHours: 48
+    - channel: EMAIL_OR_LINE
+      waitHours: 72
+    - channel: RELATED_PARTY
+      # เปิดเผยได้เฉพาะข้อเท็จจริงที่บุคคลนั้นมีหน้าที่ตามกฎหมาย
+      disclosureLimit: STATUTORY_DUTY_ONLY
+      waitHours: 96
+    - channel: HUMAN_CONTACT
+      note: มนุษย์ติดต่อ ไม่ใช่การออกคำสั่งอัตโนมัติ
+
+# =============================================================================
+# กลุ่ม A — สถานะการพำนัก
+# =============================================================================
+rules:
+
+  - id: AL-01
+    group: STAY
+    type: SERVICE
+    name: ครบกำหนดแจ้งอยู่ในราชอาณาจักรเกิน 90 วัน
+    legalBasis: พ.ร.บ.คนเข้าเมือง พ.ศ. 2522 มาตรา 37(5)
+    trigger:
+      event: stay.notification.due
+      offsets: [-15d, -7d, -1d]
+    audience: [SUBJECT]
+    severity: HIGH
+    channels: [PUSH, SMS]
+    actionable: true
+    actionUrl: /app/notifications/tm47
+    message:
+      whatHappened: ท่านจะอยู่ในประเทศไทยครบ 90 วันในวันที่ {dueDate}
+      whyItMatters: กฎหมายกำหนดให้แจ้งที่อยู่ปัจจุบันต่อสำนักงานตรวจคนเข้าเมือง
+      whatToDo: กดยืนยันที่อยู่ในแอปนี้ ใช้เวลาไม่ถึง 1 นาที
+      byWhen: ระหว่างวันที่ {windowOpens} ถึง {windowCloses}
+      consequence: หากไม่แจ้งภายในกำหนด อาจมีค่าปรับตามกฎหมาย และอาจมีผลต่อการขออยู่ต่อในอนาคต
+
+  - id: AL-02
+    group: STAY
+    type: SERVICE
+    name: เลยกำหนดแจ้ง 90 วันแล้ว
+    legalBasis: พ.ร.บ.คนเข้าเมือง พ.ศ. 2522 มาตรา 37(5)
+    trigger:
+      event: stay.notification.overdue
+      offsets: [+1d, +3d, +7d]
+    audience: [SUBJECT, ACCOMMODATION_PROVIDER]
+    audienceDisclosureLimit: STATUTORY_DUTY_ONLY
+    severity: CRITICAL
+    channels: [PUSH, SMS]
+    actionable: true
+    actionUrl: /app/notifications/tm47
+    note: >-
+      กฎนี้เป็นการแจ้งเตือนเชิงบริการ ไม่ใช่การออกคำสั่ง
+      ระบบไม่ออกคำสั่งปรับหรือดำเนินคดีโดยอัตโนมัติในทุกกรณี
+
+  - id: AL-03
+    group: STAY
+    type: SERVICE
+    name: การตรวจลงตราใกล้หมดอายุ
+    legalBasis: พ.ร.บ.คนเข้าเมือง พ.ศ. 2522
+    trigger:
+      event: document.expiring
+      documentType: VISA
+      offsets: [-30d, -14d, -7d, -1d]
+    audience: [SUBJECT]
+    severity: HIGH
+    channels: [PUSH, SMS, EMAIL]
+    actionable: true
+    actionUrl: /app/documents
+
+  - id: AL-04
+    group: STAY
+    type: SERVICE
+    name: วันพำนักคงเหลือน้อย
+    serviceRationale: ช่วยผู้ถือวีซ่าที่นับวันเองยาก โดยเฉพาะ DTV และสิทธิยกเว้นการตรวจลงตรา
+    trigger:
+      event: stay.days_remaining
+      threshold: 14
+    audience: [SUBJECT]
+    severity: MEDIUM
+    channels: [PUSH]
+    actionable: true
+    actionUrl: /app/stay-status
+
+  - id: AL-05
+    group: STAY
+    type: SERVICE
+    name: ยังไม่มีการแจ้งที่พักหลังเข้าพัก
+    legalBasis: พ.ร.บ.คนเข้าเมือง พ.ศ. 2522 มาตรา 38
+    trigger:
+      event: accommodation.notification.missing
+      afterHours: 24
+    audience: [SUBJECT, ACCOMMODATION_PROVIDER]
+    severity: MEDIUM
+    channels: [PUSH, SMS]
+    actionable: true
+    actionUrl: /app/notifications/tm30
+    note: มุ่งช่วยผู้ให้ที่พักรายย่อยที่ไม่ทราบหน้าที่ ไม่ใช่การจับผิด
+
+  - id: AL-06
+    group: STAY
+    type: SERVICE
+    name: เข้าใกล้เพดานการเข้าด้วยสิทธิยกเว้นการตรวจลงตรา
+    legalBasis: ประกาศสำนักงานตรวจคนเข้าเมือง (มีผล 12 พ.ย. 2568)
+    trigger:
+      event: travel.visa_exempt_land_entry
+      count: 2
+      window: calendarYear
+    audience: [SUBJECT]
+    severity: MEDIUM
+    channels: [PUSH, EMAIL]
+    actionable: true
+    actionUrl: /app/help/visa-options
+    note: แจ้งพร้อมอธิบายทางเลือกที่ถูกกฎหมาย เพื่อป้องกันการถูกปฏิเสธเข้าเมืองโดยไม่รู้ตัว
+
+  - id: AL-07
+    group: STAY
+    type: SERVICE
+    name: ใบอนุญาตกลับเข้ามาอีกจะหมดอายุก่อนวันเดินทาง
+    serviceRationale: ตรวจพบจากแผนการเดินทางที่แจ้งไว้ใน TDAC
+    trigger:
+      event: document.reentry_permit.conflict_with_travel_plan
+    audience: [SUBJECT]
+    severity: MEDIUM
+    channels: [PUSH]
+    actionable: true
+
+# =============================================================================
+# กลุ่ม B — การทำงานและสิทธิ
+# =============================================================================
+
+  - id: AL-08
+    group: WORK
+    type: SERVICE
+    name: ใบอนุญาตทำงานใกล้หมดอายุ
+    legalBasis: พ.ร.ก.การบริหารจัดการการทำงานของคนต่างด้าว พ.ศ. 2560 มาตรา 8
+    trigger:
+      event: document.expiring
+      documentType: WORK_PERMIT
+      offsets: [-90d, -60d, -30d, -7d]
+    audience: [SUBJECT, EMPLOYER]
+    severity: HIGH
+    channels: [PUSH, SMS, EMAIL, LINE]
+    actionable: true
+    actionUrl: /portal/work-permits/renew
+
+  - id: AL-09
+    group: WORK
+    type: SERVICE
+    name: ยังไม่ขึ้นทะเบียนประกันสังคมทั้งที่มีใบอนุญาตทำงาน
+    legalBasis: พ.ร.บ.ประกันสังคม พ.ศ. 2533 มาตรา 33
+    trigger:
+      event: protection.enrolment.gap
+      afterDays: 30
+    audience: [SUBJECT, EMPLOYER, SSO_PROVINCIAL_OFFICE]
+    severity: HIGH
+    channels: [PUSH, SMS, EMAIL]
+    actionable: true
+    actionUrl: /portal/social-protection/enrol
+    priority: >-
+      กฎนี้เป็นกลไกหลักในการปิดช่องว่างความคุ้มครองทางสังคมราว 2.2 ล้านคน
+      และเป็นตัวขับเคลื่อนวัตถุประสงค์ O4 โดยตรง
+
+  - id: AL-10
+    group: WORK
+    type: SERVICE
+    name: ความคุ้มครองประกันสังคมขาดช่วง
+    legalBasis: พ.ร.บ.ประกันสังคม พ.ศ. 2533
+    trigger:
+      event: protection.coverage.lapsed
+      gapDays: 30
+    audience: [SUBJECT, EMPLOYER]
+    severity: HIGH
+    channels: [PUSH, SMS]
+    actionable: true
+
+  - id: AL-11
+    group: WORK
+    type: SERVICE
+    name: สิ้นสุดการจ้างงานแต่ยังไม่มีนายจ้างใหม่
+    legalBasis: พ.ร.ก.การบริหารจัดการการทำงานของคนต่างด้าว พ.ศ. 2560
+    trigger:
+      event: employment.terminated.no_new_employer
+      offsets: [+15d, +30d]
+    audience: [SUBJECT]
+    severity: HIGH
+    channels: [PUSH, SMS]
+    actionable: true
+    actionUrl: /app/employment/find-employer
+    note: แสดงจำนวนวันคงเหลือตามกฎหมายในการหานายจ้างใหม่ พร้อมช่องทางขอความช่วยเหลือ
+
+  - id: AL-12
+    group: WORK
+    type: SERVICE
+    name: ประกันสุขภาพใกล้หมดอายุ
+    legalBasis: เงื่อนไขการตรวจลงตราที่กำหนดให้ต้องมีประกันสุขภาพ (เช่น Non-O/O-A)
+    trigger:
+      event: document.expiring
+      documentType: HEALTH_INSURANCE
+      offsets: [-30d, -7d]
+    audience: [SUBJECT]
+    severity: MEDIUM
+    channels: [PUSH, EMAIL]
+    actionable: true
+
+  - id: AL-13
+    group: WORK
+    type: SERVICE
+    name: สรุปสิทธิประจำปี
+    serviceRationale: หน้าที่ให้ข้อมูลสิทธิตามปฏิญญาอาเซียนว่าด้วยการคุ้มครองแรงงานย้ายถิ่น
+    trigger:
+      event: schedule.annual
+      on: registrationAnniversary
+    audience: [SUBJECT]
+    severity: LOW
+    channels: [PUSH, EMAIL]
+    actionable: true
+    actionUrl: /app/my-rights
+
+  - id: AL-14
+    group: WORK
+    type: SERVICE
+    name: โควตาการจ้างงานใกล้เต็ม
+    serviceRationale: ช่วยนายจ้างวางแผนล่วงหน้า ป้องกันการจ้างเกินโควตาซึ่งมีโทษตามกฎหมาย
+    trigger:
+      event: employer.quota.threshold
+      threshold: 0.9
+    audience: [EMPLOYER]
+    severity: MEDIUM
+    channels: [EMAIL, LINE]
+    actionable: true
+
+# =============================================================================
+# กลุ่ม C — เอกสารและความสอดคล้อง
+# =============================================================================
+
+  - id: AL-15
+    group: DOCUMENT
+    type: SERVICE
+    name: หนังสือเดินทางใกล้หมดอายุ
+    serviceRationale: หนังสือเดินทางที่หมดอายุทำให้สถานะการพำนักและใบอนุญาตทำงานเป็นโมฆะตามไปด้วย
+    trigger:
+      event: document.expiring
+      documentType: PASSPORT
+      offsets: [-180d, -90d, -30d]
+    audience: [SUBJECT]
+    severity: MEDIUM
+    channels: [PUSH, EMAIL]
+    actionable: true
+    note: แจ้งล่วงหน้า 180 วันเพราะการต่อหนังสือเดินทางที่สถานทูตใช้เวลานาน
+
+  - id: AL-16
+    group: DOCUMENT
+    type: SERVICE
+    name: พบความไม่สอดคล้องของเอกสาร
+    serviceRationale: >-
+      ให้เจ้าของข้อมูลแก้ไขได้เองก่อนที่ความไม่สอดคล้องจะกลายเป็นปัญหาทางกฎหมาย
+      สอดคล้องกับสิทธิขอแก้ไขข้อมูลตาม PDPA มาตรา 35
+    trigger:
+      event: document.inconsistency.detected
+      model: AI-03
+    audience: [SUBJECT]
+    escalateToOfficerAfterDays: 30
+    severity: HIGH
+    channels: [PUSH, SMS]
+    actionable: true
+    actionUrl: /app/documents/resolve
+    note: >-
+      แจ้งเจ้าของข้อมูลก่อนเสมอเพื่อให้แก้ไขได้ด้วยตนเอง
+      ยกระดับให้เจ้าหน้าที่เฉพาะเมื่อไม่มีการแก้ไขภายใน 30 วัน
+
+  - id: AL-17
+    group: DOCUMENT
+    type: SERVICE
+    name: เอกสารที่ยื่นถูกปฏิเสธหรือต้องแก้ไข
+    legalBasis: พ.ร.บ.วิธีปฏิบัติราชการทางปกครอง พ.ศ. 2539 มาตรา 37 (หน้าที่แจ้งเหตุผลของคำสั่งทางปกครอง)
+    trigger:
+      event: application.rejected_or_needs_correction
+    audience: [SUBMITTER]
+    severity: HIGH
+    channels: [PUSH, SMS, EMAIL]
+    actionable: true
+    requirement: ต้องระบุเหตุผลที่ชัดเจนและขั้นตอนแก้ไข ห้ามแจ้งเพียงว่า "เอกสารไม่ครบ"
+
+  - id: AL-18
+    group: DOCUMENT
+    type: GOVERNANCE
+    name: สถานะอยู่ระหว่างการโต้แย้งใกล้ครบกำหนดพิจารณา
+    legalBasis: PDPA มาตรา 34, 35
+    trigger:
+      event: dispute.due
+      offsets: [-3d]
+    audience: [CASE_OFFICER, DPO]
+    severity: HIGH
+    channels: [EMAIL, INTERNAL]
+    actionable: true
+
+# =============================================================================
+# กลุ่ม D — เจ้าหน้าที่และการปฏิบัติงาน
+#   ทุกกฎในกลุ่มนี้เป็นการแจ้งเพื่อให้มนุษย์พิจารณา ไม่ใช่การสั่งการอัตโนมัติ
+# =============================================================================
+
+  - id: AL-19
+    group: OPERATIONS
+    type: ENFORCEMENT
+    name: พบรายชื่อในบัญชีเฝ้าระวังที่ด่านตรวจ
+    legalBasis: พ.ร.บ.คนเข้าเมือง พ.ศ. 2522 มาตรา 12
+    trigger:
+      event: watchlist.hit
+    audience: [BORDER_OFFICER]
+    severity: CRITICAL
+    channels: [INTERNAL_REALTIME]
+    requiresOfficerApproval: true
+    actionable: true
+    requirement: >-
+      แสดงเลขอ้างอิงของรายการเฝ้าระวังเสมอ
+      เจ้าหน้าที่ต้องตรวจสอบและตัดสินใจเอง ระบบไม่ปฏิเสธการเข้าเมืองโดยอัตโนมัติ
+
+  - id: AL-20
+    group: OPERATIONS
+    type: ENFORCEMENT
+    name: คะแนนการปฏิบัติตามกฎของนายจ้างเปลี่ยนเป็นระดับสูง
+    legalBasis: พ.ร.ก.การบริหารจัดการการทำงานของคนต่างด้าว พ.ศ. 2560 (อำนาจตรวจสอบสถานประกอบการ)
+    trigger:
+      event: risk.employer_compliance.band_changed
+      toBand: HIGH
+      model: AI-04
+    audience: [EMPLOYMENT_OFFICER]
+    severity: MEDIUM
+    channels: [INTERNAL]
+    requiresOfficerApproval: true
+    actionable: true
+    requirement: >-
+      คำแนะนำเริ่มต้นต้องเป็น "เสนอความช่วยเหลือ" ก่อน "ตรวจสอบ"
+      เพราะนายจ้างรายย่อยจำนวนมากทำผิดเพราะไม่รู้ ไม่ใช่เพราะเจตนา
+
+  - id: AL-21
+    group: OPERATIONS
+    type: PROTECTION
+    name: ตรวจพบตัวบ่งชี้การแสวงประโยชน์จากแรงงาน
+    legalBasis: พ.ร.บ.ป้องกันและปราบปรามการค้ามนุษย์ พ.ศ. 2551 มาตรา 29
+    trigger:
+      event: risk.exploitation_indicator.detected
+      model: AI-05
+    audience: [PROTECTION_CASEWORKER]
+    severity: CRITICAL
+    channels: [INTERNAL_REALTIME]
+    requiresOfficerApproval: true
+    actionable: true
+    routingRule: >-
+      ส่งไปยังกลไกคุ้มครองเท่านั้น ห้ามส่งไปยังหน่วยบังคับใช้กฎหมายเป็นค่าตั้งต้น
+      เจตนาของกฎนี้คือให้ผู้เสียหายได้รับการคุ้มครอง ไม่ใช่ให้ผู้เสียหายถูกจับกุม
+    doNotNotify: [SUBJECT, EMPLOYER]
+    doNotNotifyReason: การแจ้งอาจทำให้ผู้เสียหายตกอยู่ในอันตรายจากผู้แสวงประโยชน์
+
+  - id: AL-22
+    group: OPERATIONS
+    type: ENFORCEMENT
+    name: พบเครือข่ายผิดปกติ
+    legalBasis: พ.ร.ก.การบริหารจัดการการทำงานของคนต่างด้าว พ.ศ. 2560 และ พ.ร.บ.ป้องกันและปราบปรามการค้ามนุษย์ พ.ศ. 2551
+    trigger:
+      event: risk.network_anomaly.detected
+      model: AI-06
+    audience: [CENTRAL_ANALYSIS_TEAM]
+    severity: MEDIUM
+    channels: [INTERNAL]
+    requiresOfficerApproval: true
+    actionable: true
+    requirement: หน่วยวิเคราะห์คือนิติบุคคลและเครือข่าย ไม่ใช่บุคคลรายคน
+
+# =============================================================================
+# กลุ่ม E — ธรรมาภิบาลข้อมูล
+# =============================================================================
+
+  - id: AL-23
+    group: GOVERNANCE
+    type: GOVERNANCE
+    name: เปิดใช้งานการติดตามตำแหน่งระดับ L3 รายใหม่
+    legalBasis: PDPA มาตรา 37(1) และมติคณะกรรมการจริยธรรมข้อมูล
+    trigger:
+      event: location_assurance.created
+      level: L3
+    audience: [DPO]
+    severity: CRITICAL
+    channels: [INTERNAL_REALTIME, EMAIL]
+    actionable: true
+    requirement: >-
+      แจ้งทันทีทุกครั้งโดยไม่มีข้อยกเว้น
+      พร้อมรายงานรวมต่อคณะกรรมการจริยธรรมข้อมูลรายเดือน
+    relatedControl: docs/17-risk-management.md R-14
+
+  - id: AL-24
+    group: GOVERNANCE
+    type: GOVERNANCE
+    name: ตรวจพบการเข้าถึงข้อมูลผิดปกติ
+    legalBasis: PDPA มาตรา 37(1)
+    trigger:
+      event: access.anomaly.detected
+      patterns:
+        - CROSS_TERRITORY_BULK        # ค้นหานอกเขตพื้นที่จำนวนมาก
+        - OUT_OF_HOURS_VOLUME         # ค้นหานอกเวลาราชการปริมาณสูง
+        - PROTECTED_RECORD_ACCESS     # เข้าถึงระเบียนกลุ่มเปราะบาง
+        - HIGH_PROFILE_LOOKUP         # ค้นหาบุคคลที่มีชื่อเสียง
+        - MISSING_JUSTIFICATION       # ไม่ระบุเหตุผลในกรณีที่บังคับ
+        - EXPORT_VOLUME_SPIKE         # ส่งออกข้อมูลผิดปกติ
+    audience: [DPO, ACTOR_SUPERVISOR]
+    severity: CRITICAL
+    channels: [INTERNAL_REALTIME, EMAIL]
+    slaMinutes: 15
+    actionable: true
+    relatedControl: docs/12-security-privacy.md IC-3
+
+# =============================================================================
+# กฎการตรวจสอบทะเบียนนี้ (ใช้ใน CI)
+# =============================================================================
+validation:
+  - everyRuleHasBasis: กฎทุกข้อต้องมี legalBasis หรือ serviceRationale
+  - enforcementNeedsApproval: กฎ type ENFORCEMENT หรือ PROTECTION ต้องมี requiresOfficerApproval = true
+  - everyRuleActionable: กฎทุกข้อต้องมี actionable = true
+  - criticalOnlyWhereJustified: severity CRITICAL ใช้ได้เฉพาะกฎที่มีผลต่อสิทธิหรือความปลอดภัย
+  - noAutomaticSanction: ไม่มีกฎใดที่ trigger การออกคำสั่งทางปกครองโดยอัตโนมัติ

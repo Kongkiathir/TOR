@@ -1,0 +1,61 @@
+รายการอุปกรณ์ AI & Data Center (Huawei Enterprise) สำหรับระบบบริหารจัดการและติดตามแรงงานต่างด้าวด้วยปัญญาประดิษฐ์ (AI-Driven Foreign Labor Management and Tracking System)
+1. Database Server
+ยี่ห้อ: Huawei
+รุ่น: Huawei FusionServer Pro 2288H V6
+รายละเอียด:
+CPU: 2 × Intel Xeon Gold 6338 (32 Core รวม)
+RAM: 256 GB DDR4 ECC
+Storage: 4 × 2 TB SSD (RAID 10) + 1 × OceanStor Backup NAS 20 TB
+Network: 2 × 10GbE SFP+, iLO Management
+OS Support: Windows Server 2022, RHEL, Ubuntu
+หน้าที่: เก็บฐานข้อมูลแรงงาน, สิทธิ, และประวัติการเคลื่อนไหว
+2. AI & Encryption Server
+ยี่ห้อ: Huawei
+รุ่น: Huawei Atlas 800 Training Server (Model 9000)
+รายละเอียด:
+CPU: 2 × Huawei Kunpeng 920 / Intel Xeon Gold
+GPU: 2 × Huawei Ascend 910 AI Processor (32 TOPs per chip)
+RAM: 512 GB DDR4
+Storage: 4 × 2 TB NVMe SSD
+รองรับ AI Framework: MindSpore, TensorFlow, PyTorch
+หน้าที่: ประมวลผลพฤติกรรมแรงงาน, วิเคราะห์ข้อมูลเสี่ยง, เข้ารหัสข้อมูลก่อนจัดเก็บ
+3. Web & Application Server
+ยี่ห้อ: Huawei
+รุ่น: Huawei FusionServer Pro 2288H V6 (อีกชุดแยกจาก DB)
+รายละเอียด:
+CPU: Intel Xeon Silver 4314 × 2
+RAM: 128 GB
+Storage: 2 × 1 TB SSD + 2 × 4 TB HDD
+Software: Web API Gateway, Load Balancer
+หน้าที่: ให้บริการ Web Dashboard และ Mobile API สำหรับเจ้าหน้าที่/แรงงาน
+4. Firewall
+ยี่ห้อ: Huawei
+รุ่น: Huawei USG6680E Next-Gen Firewall
+รายละเอียด:
+Throughput: ≥ 10 Gbps
+Features: IPS/IDS, SSL Inspection, URL Filtering, Application Control
+รองรับการแบ่ง Zone, VPN, และ PDPA Logging
+หน้าที่: ป้องกันภัยคุกคามทางไซเบอร์, ตรวจสอบการเข้าถึงจากทุกจุดใช้งาน
+5. Core Switch
+ยี่ห้อ: Huawei
+รุ่น: Huawei CloudEngine S5735-L24T4X-A
+รายละเอียด:
+24 × GE Ports + 4 × 10GE SFP+
+รองรับ VLAN, QoS, Netstream, SNMP
+หน้าที่: เชื่อมต่ออุปกรณ์หลักในศูนย์ข้อมูลและให้บริการเครือข่ายภายใน
+6. ตู้ Rack และอุปกรณ์เสริม
+ยี่ห้อ: Huawei Rack Cabinet N68E
+ประเภท: 42U, พร้อม PDU, UPS Backup, ระบบระบายความร้อน
+หน้าที่: ติดตั้งอุปกรณ์ทั้งหมดต่อศูนย์ (1 ตู้/ศูนย์)
+7. ระบบสำรองข้อมูล (Backup & DR)
+ยี่ห้อ: Huawei
+รุ่น: OceanProtect Backup Appliance X3000
+ความจุ: 40 TB + Deduplication
+ฟังก์ชัน: ทำสำเนาข้อมูลแบบ Snapshot, DR ระหว่างศูนย์กรุงเทพ–ระยอง
+จำนวนศูนย์ติดตั้ง: 2 ชุด (กรุงเทพฯ และระยอง)
+จำนวนรวมของอุปกรณ์หลัก (x2 ศูนย์):
+Server ทั้งหมด: 6 ชุด
+Firewall: 2 ชุด
+Switch: 2 ชุด
+Rack Cabinet: 2 ตู้
+Backup Storage: 2 ชุด

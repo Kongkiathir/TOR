@@ -1,0 +1,874 @@
+openapi: 3.1.0
+info:
+  title: FNMS Core API — ระบบติดตาม แจ้งเตือน และบริหารจัดการชาวต่างชาติในราชอาณาจักรไทย
+  version: 1.0.0-draft
+  description: |
+    สัญญา API แกนกลางของระบบ FNMS
+
+    ## หลักการที่บังคับใช้กับทุก endpoint
+
+    1. **Purpose Binding** — ทุกคำขอต้องส่ง header `X-Purpose-Code` ที่อยู่ในทะเบียนวัตถุประสงค์
+       และได้รับอนุญาตสำหรับบทบาทของผู้เรียก มิฉะนั้นตอบ 403
+    2. **Field-Level Authorization** — ฟิลด์ที่ส่งกลับถูกกรองตาม purpose code และบทบาท
+       schema ที่ระบุในเอกสารนี้คือ **ชุดฟิลด์สูงสุดที่เป็นไปได้** ไม่ใช่สิ่งที่ทุกผู้เรียกจะได้รับ
+    3. **Audit Logging** — ทุกคำขอถูกบันทึกใน append-only audit ledger
+    4. **Data Freshness** — ทุก response ที่มีข้อมูลจากระบบภายนอกต้องมี `dataFreshness`
+       เพื่อให้ผู้ใช้ทราบว่าข้อมูลเก่าเพียงใด
+    5. **ห้ามออกคำสั่งทางปกครองโดยอัตโนมัติ** — endpoint ที่มีผลทางกฎหมายต้องมี
+       `officerSignature` ของเจ้าหน้าที่ผู้มีอำนาจ
+
+    ## สิ่งที่ API นี้จงใจไม่มี
+
+    - ไม่มี endpoint ที่ส่งคืนแม่แบบชีวมิติ (biometric template)
+    - ไม่มีฟิลด์คะแนนความเสี่ยงใน schema ที่นายจ้างเข้าถึงได้
+    - ไม่มี endpoint ที่ให้ตั้งค่าการติดตามตำแหน่งโดยไม่มีเลขที่คำสั่ง
+    - ไม่มี endpoint ที่ส่งคืนข้อมูลสุขภาพนอกเหนือจากสถานะสิทธิ (มีสิทธิ/ไม่มีสิทธิ)
+  contact:
+    name: สำนักบริหารระบบข้อมูลชาวต่างชาติ
+  license:
+    name: สงวนสิทธิ์โดยหน่วยงานเจ้าของระบบ
+
+servers:
+  - url: https://api.fnms.go.th/v1
+    description: Production
+  - url: https://sandbox.api.fnms.go.th/v1
+    description: Sandbox (ข้อมูลสังเคราะห์เท่านั้น)
+
+security:
+  - oauth2: []
+
+tags:
+  - name: identity
+    description: ทะเบียนอัตลักษณ์ (M01)
+  - name: stay
+    description: สถานะการพำนักและการแจ้งตามกฎหมาย (M04)
+  - name: work
+    description: การอนุญาตทำงานและนายจ้าง (M05)
+  - name: protection
+    description: สิทธิและความคุ้มครองทางสังคม (M06)
+  - name: documents
+    description: เอกสารและสถานะทางกฎหมาย (M08)
+  - name: location
+    description: การยืนยันตำแหน่งตามฐานอำนาจ (M07)
+  - name: risk
+    description: การประเมินความเสี่ยง (M09)
+  - name: governance
+    description: ธรรมาภิบาลข้อมูลและสิทธิของเจ้าของข้อมูล (M13)
+
+paths:
+
+  /foreign-nationals/{fnId}:
+    get:
+      tags: [identity]
+      summary: ดึงข้อมูลสรุปของชาวต่างชาติตาม FN-ID
+      description: |
+        ฟิลด์ที่ส่งกลับขึ้นกับ `X-Purpose-Code` และบทบาทของผู้เรียก
+        ผู้เรียกด้วย purpose `HEALTH_ELIGIBILITY` จะได้รับเฉพาะ `eligibility` เท่านั้น
+      operationId: getForeignNational
+      parameters:
+        - $ref: '#/components/parameters/FnId'
+        - $ref: '#/components/parameters/PurposeCode'
+        - $ref: '#/components/parameters/Justification'
+      responses:
+        '200':
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForeignNationalSummary'
+        '403':
+          $ref: '#/components/responses/PurposeDenied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '451':
+          description: |
+            ระเบียนอยู่ภายใต้การคุ้มครองพิเศษ (Protected Status) — ต้องมีคำสั่งศาล
+            การเรียกครั้งนี้ถูกบันทึกและแจ้ง DPO แล้ว
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /foreign-nationals/resolve:
+    post:
+      tags: [identity]
+      summary: ค้นหาหรือสร้าง FN-ID จากตัวระบุภายนอก
+      description: |
+        ทำ deterministic matching ก่อน หากไม่พบจึงทำ probabilistic matching
+        คะแนน >= 0.92 เชื่อมอัตโนมัติ / 0.75-0.92 เข้าคิวให้เจ้าหน้าที่ตรวจ / < 0.75 สร้างระเบียนใหม่
+      operationId: resolveIdentity
+      parameters:
+        - $ref: '#/components/parameters/PurposeCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentityResolveRequest'
+      responses:
+        '200':
+          description: พบระเบียนที่ตรงกัน
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityResolveResult'
+        '202':
+          description: คลุมเครือ — เข้าคิวให้เจ้าหน้าที่ตรวจสอบ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityResolveResult'
+        '201':
+          description: สร้าง FN-ID ใหม่
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityResolveResult'
+
+  /foreign-nationals/{fnId}/identity-links/{linkId}/revoke:
+    post:
+      tags: [identity]
+      summary: ยกเลิกการเชื่อมโยงอัตลักษณ์ที่ผูกผิด
+      description: |
+        เปลี่ยนสถานะเป็น REVOKED โดยไม่ลบระเบียน เพื่อให้ตรวจสอบย้อนหลังได้
+        ต้องระบุเหตุผลและผู้อนุมัติ
+      operationId: revokeIdentityLink
+      parameters:
+        - $ref: '#/components/parameters/FnId'
+        - name: linkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/PurposeCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason, approvedBy]
+              properties:
+                reason: { type: string, minLength: 10 }
+                approvedBy: { type: string }
+      responses:
+        '200': { description: ยกเลิกการเชื่อมโยงแล้ว }
+
+  /foreign-nationals/{fnId}/stay-status:
+    get:
+      tags: [stay]
+      summary: สถานะการพำนักและวันคงเหลือ
+      description: คำนวณจากบันทึกเข้า-ออกจริง ไม่ใช่จากที่ผู้ใช้แจ้ง
+      operationId: getStayStatus
+      parameters:
+        - $ref: '#/components/parameters/FnId'
+        - $ref: '#/components/parameters/PurposeCode'
+      responses:
+        '200':
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StayStatus'
+
+  /notifications/tm47:
+    post:
+      tags: [stay]
+      summary: ยื่นแจ้งอยู่ในราชอาณาจักรเกิน 90 วัน (แบบ ตม.47)
+      description: |
+        ฐานอำนาจ: พ.ร.บ.คนเข้าเมือง พ.ศ. 2522 มาตรา 37(5)
+
+        หากที่อยู่ไม่เปลี่ยน ผู้ใช้เพียงส่ง `confirmExisting: true`
+        ระบบส่งข้อมูลต่อไปยังระบบของสำนักงานตรวจคนเข้าเมืองและออก Verifiable Credential
+      operationId: submitTm47
+      parameters:
+        - $ref: '#/components/parameters/PurposeCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Tm47Request'
+      responses:
+        '201':
+          description: รับแจ้งแล้ว
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationReceipt'
+        '409':
+          description: ยื่นแจ้งไปแล้วในรอบนี้
+
+  /notifications/tm30:
+    post:
+      tags: [stay]
+      summary: ยื่นแจ้งรับคนต่างด้าวเข้าพักอาศัย (แบบ ตม.30)
+      description: |
+        ฐานอำนาจ: พ.ร.บ.คนเข้าเมือง พ.ศ. 2522 มาตรา 38
+
+        รองรับ 4 รูปแบบ: `PROVIDER` ผู้ให้ที่พักยื่นเอง / `BULK` นำเข้าจำนวนมาก /
+        `PMS_API` จากระบบจัดการโรงแรม / `DUAL_CONFIRM` ผู้พักเริ่มแจ้งและผู้ให้ที่พักยืนยัน
+      operationId: submitTm30
+      parameters:
+        - $ref: '#/components/parameters/PurposeCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Tm30Request'
+      responses:
+        '201':
+          description: รับแจ้งแล้ว
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationReceipt'
+        '202':
+          description: รอการยืนยันจากอีกฝ่าย (กรณี DUAL_CONFIRM)
+
+  /employment/applications:
+    post:
+      tags: [work]
+      summary: ยื่นคำขอจ้างแรงงานต่างชาติ (ยื่นครั้งเดียว กระจายต่อ 3 หน่วยงาน)
+      description: |
+        ระบบส่งต่อคำขอไปยังกรมการจัดหางาน สำนักงานตรวจคนเข้าเมือง และสำนักงานประกันสังคมพร้อมกัน
+        ผ่าน GDX — ผู้ยื่นกรอกข้อมูลเพียงครั้งเดียว (Once-Only Principle)
+
+        ข้อมูลนิติบุคคลดึงจากกรมพัฒนาธุรกิจการค้าอัตโนมัติ ไม่ต้องแนบหนังสือรับรอง
+      operationId: submitEmploymentApplication
+      parameters:
+        - $ref: '#/components/parameters/PurposeCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmploymentApplication'
+      responses:
+        '202':
+          description: รับคำขอและส่งต่อแล้ว
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FanoutReceipt'
+
+  /protection/{fnId}/eligibility:
+    get:
+      tags: [protection]
+      summary: ตรวจสอบสิทธิรักษาพยาบาล (สำหรับสถานพยาบาล)
+      description: |
+        **endpoint นี้ส่งคืนเฉพาะสถานะสิทธิเท่านั้น ไม่ส่งข้อมูลสุขภาพหรือประวัติใด ๆ**
+
+        ใช้ได้เฉพาะ purpose `HEALTH_ELIGIBILITY` เท่านั้น
+        การทดสอบ PG-6 ใน docs/20-acceptance.md ตรวจสอบข้อนี้
+      operationId: checkHealthEligibility
+      parameters:
+        - $ref: '#/components/parameters/FnId'
+        - $ref: '#/components/parameters/PurposeCode'
+      responses:
+        '200':
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EligibilityResult'
+
+  /documents/{fnId}/legal-status:
+    get:
+      tags: [documents]
+      summary: สถานะทางกฎหมายรวมพร้อมเหตุผลประกอบ
+      operationId: getLegalStatus
+      parameters:
+        - $ref: '#/components/parameters/FnId'
+        - $ref: '#/components/parameters/PurposeCode'
+      responses:
+        '200':
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompositeLegalStatus'
+
+  /credentials/{credentialId}/verify:
+    get:
+      tags: [documents]
+      summary: ตรวจสอบความถูกต้องของ Verifiable Credential
+      description: ใช้ตรวจสอบหลักฐานสถานะที่ผู้ถือแสดง โดยไม่ต้องเข้าถึงข้อมูลบุคคล
+      operationId: verifyCredential
+      security: []
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: ผลการตรวจสอบ
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  credentialType: { type: string }
+                  issuedAt: { type: string, format: date-time }
+                  expiresAt: { type: string, format: date-time }
+                  revoked: { type: boolean }
+
+  /location-assurance:
+    post:
+      tags: [location]
+      summary: ตั้งค่าระดับการยืนยันตำแหน่ง
+      description: |
+        **ข้อบังคับที่ระบบตรวจสอบและปฏิเสธหากไม่ครบ**
+
+        - `L2` ต้องมี `consentId` และ `expiresAt`
+        - `L3` ต้องมี `orderRef`, `issuingAuthority`, `approvedBy` และ `expiresAt`
+          — **ไม่มีทางใดที่จะตั้ง L3 ได้โดยไม่มีเลขที่คำสั่ง** (บังคับทั้งที่ชั้น API และ CHECK constraint ในฐานข้อมูล)
+        - การตั้งค่า `L3` ทุกครั้งแจ้งเตือน DPO ทันที (กฎ AL-23)
+      operationId: setLocationAssurance
+      parameters:
+        - $ref: '#/components/parameters/PurposeCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocationAssuranceRequest'
+      responses:
+        '201':
+          description: ตั้งค่าแล้ว
+        '422':
+          description: |
+            ข้อมูลไม่ครบตามที่ระดับนั้นกำหนด เช่น ตั้ง L3 โดยไม่มี orderRef
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /location-assurance/{assuranceId}/withdraw:
+    post:
+      tags: [location]
+      summary: ถอนความยินยอมการยืนยันตำแหน่ง (L2)
+      description: |
+        มีผลทันที การเก็บพิกัดหยุดทันที และผู้ใช้ยังใช้บริการอื่นได้ตามปกติ
+        (การทดสอบ UAT-A5 ตรวจสอบข้อนี้)
+      operationId: withdrawLocationConsent
+      parameters:
+        - name: assuranceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/PurposeCode'
+      responses:
+        '200': { description: ถอนความยินยอมแล้ว การเก็บข้อมูลหยุดทันที }
+
+  /risk/{fnId}/assessments:
+    get:
+      tags: [risk]
+      summary: ผลการประเมินความเสี่ยงพร้อมเหตุผลประกอบ
+      description: |
+        **endpoint นี้ไม่เปิดให้บทบาทนายจ้าง (U2) เข้าถึงในทุกกรณี**
+
+        ทุกผลลัพธ์ต้องมี `explanation` — หากโมเดลสร้างคำอธิบายไม่ได้ ระบบจะไม่บันทึกและไม่ส่งคืนคะแนนนั้น
+        ทุกผลลัพธ์มี `permittedUses` และ `prohibitedUses` กำกับเสมอ
+      operationId: getRiskAssessments
+      parameters:
+        - $ref: '#/components/parameters/FnId'
+        - $ref: '#/components/parameters/PurposeCode'
+        - $ref: '#/components/parameters/Justification'
+      responses:
+        '200':
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RiskAssessment'
+        '403':
+          $ref: '#/components/responses/PurposeDenied'
+
+  /me/access-log:
+    get:
+      tags: [governance]
+      summary: "ใครดูข้อมูลฉันบ้าง — ประวัติการเข้าถึงข้อมูลของเจ้าของข้อมูล"
+      description: |
+        สิทธิที่ FNMS ให้เกินกว่าที่ PDPA กำหนด
+        เจ้าของข้อมูลเห็นรายการหน่วยงานที่เข้าถึงข้อมูลตน พร้อมวัตถุประสงค์และวันเวลา
+
+        รายการที่เกี่ยวข้องกับการสืบสวนที่กำลังดำเนินอยู่จะถูกซ่อนไว้ชั่วคราว
+        โดยต้องมีเลขที่คำสั่งกำกับ และจะแสดงเมื่อการสืบสวนสิ้นสุด
+      operationId: getMyAccessLog
+      parameters:
+        - $ref: '#/components/parameters/PurposeCode'
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AccessLogEntry'
+
+  /me/data-subject-requests:
+    post:
+      tags: [governance]
+      summary: ยื่นคำขอใช้สิทธิของเจ้าของข้อมูลตาม PDPA
+      operationId: submitDataSubjectRequest
+      parameters:
+        - $ref: '#/components/parameters/PurposeCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestType]
+              properties:
+                requestType:
+                  type: string
+                  enum: [ACCESS, PORTABILITY, OBJECT, ERASURE, RESTRICT, RECTIFY, WITHDRAW_CONSENT]
+                  description: |
+                    ACCESS (ม.30) / PORTABILITY (ม.31) / OBJECT (ม.32) / ERASURE (ม.33) /
+                    RESTRICT (ม.34) / RECTIFY (ม.35) / WITHDRAW_CONSENT (ม.19)
+                details: { type: string }
+                evidenceUrls:
+                  type: array
+                  items: { type: string, format: uri }
+      responses:
+        '201':
+          description: รับคำขอแล้ว
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requestId: { type: string, format: uuid }
+                  dueDate:
+                    type: string
+                    format: date
+                    description: กำหนดตอบตามกรอบเวลาของกฎหมาย
+                  statusUrl: { type: string, format: uri }
+
+components:
+
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      description: OAuth 2.1 + OIDC ผ่าน ThaID (ผู้ใช้ไทย) หรือ FN Digital ID (ชาวต่างชาติ)
+      flows:
+        authorizationCode:
+          authorizationUrl: https://id.fnms.go.th/oauth2/authorize
+          tokenUrl: https://id.fnms.go.th/oauth2/token
+          scopes:
+            fnms.self: เข้าถึงข้อมูลของตนเอง
+            fnms.employer: เข้าถึงข้อมูลลูกจ้างของตน (เฉพาะฟิลด์ที่กฎหมายกำหนด)
+            fnms.accommodation: ยื่นแจ้งที่พักและดูสถานะการแจ้งของตน
+            fnms.officer.immigration: เจ้าหน้าที่ตรวจคนเข้าเมือง
+            fnms.officer.employment: เจ้าหน้าที่กรมการจัดหางาน
+            fnms.officer.sso: เจ้าหน้าที่สำนักงานประกันสังคม
+            fnms.health.eligibility: ตรวจสอบสิทธิรักษาพยาบาล (สถานพยาบาล)
+            fnms.analytics: ข้อมูลรวมที่ไม่ระบุตัวตน
+            fnms.dpo: ตรวจสอบธรรมาภิบาลข้อมูล
+
+  parameters:
+    FnId:
+      name: fnId
+      in: path
+      required: true
+      description: รหัสประจำตัวชาวต่างชาติ รูปแบบ FN- ตามด้วย 12 หลัก
+      schema:
+        type: string
+        pattern: '^FN-[0-9]{12}$'
+    PurposeCode:
+      name: X-Purpose-Code
+      in: header
+      required: true
+      description: |
+        **บังคับทุกคำขอ** — วัตถุประสงค์ของการเข้าถึงข้อมูลตามทะเบียนที่กำหนดไว้ล่วงหน้า
+        คำขอที่ไม่มี header นี้จะได้รับ HTTP 403 และถูกบันทึกลง audit log
+      schema:
+        type: string
+        enum:
+          - SELF_SERVICE
+          - IMMIGRATION_CLEARANCE
+          - WORK_PERMIT_VERIFICATION
+          - EMPLOYER_SELF_SERVICE
+          - ACCOMMODATION_NOTIFICATION
+          - HEALTH_ELIGIBILITY
+          - SOCIAL_PROTECTION_ENROLMENT
+          - FIELD_INSPECTION
+          - CASE_INVESTIGATION
+          - POLICY_ANALYTICS
+          - DPO_AUDIT
+    Justification:
+      name: X-Justification
+      in: header
+      required: false
+      description: |
+        เหตุผลประกอบ **บังคับ** สำหรับ purpose ที่เป็นการสืบสวน (`CASE_INVESTIGATION`)
+        และการเข้าถึงข้ามเขตพื้นที่ บันทึกลง audit log
+      schema:
+        type: string
+        minLength: 10
+
+  responses:
+    PurposeDenied:
+      description: |
+        วัตถุประสงค์ที่ระบุไม่ได้รับอนุญาตสำหรับบทบาทของผู้เรียก หรือไม่ได้ส่ง X-Purpose-Code
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: ไม่พบระเบียน
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+
+    Problem:
+      type: object
+      description: รูปแบบข้อผิดพลาดตาม RFC 9457
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        auditRef:
+          type: string
+          description: รหัสอ้างอิงในบันทึกการเข้าถึง — ใช้ตรวจสอบย้อนหลังได้
+
+    DataFreshness:
+      type: object
+      description: ความสดของข้อมูลจากระบบภายนอก — ต้องแสดงให้ผู้ใช้เห็นเสมอ
+      required: [sourceSystem, retrievedAt, isCached]
+      properties:
+        sourceSystem: { type: string }
+        retrievedAt: { type: string, format: date-time }
+        isCached: { type: boolean }
+        stalenessSeconds: { type: integer }
+
+    ForeignNationalSummary:
+      type: object
+      description: |
+        ชุดฟิลด์สูงสุดที่เป็นไปได้ — ฟิลด์ที่ผู้เรียกได้รับจริงถูกกรองตาม purpose code และบทบาท
+      properties:
+        fnId: { type: string }
+        assuranceLevel:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: IAL1 เอกสารอย่างเดียว / IAL2 ตรวจสอบข้ามระบบ / IAL3 ยืนยันด้วยชีวมิติ
+        personCategory:
+          type: string
+          enum: [G1, G2, G3, G4, G5, G6, G7, G8]
+        nationalityCode: { type: string, minLength: 3, maxLength: 3 }
+        displayName: { type: string }
+        stayStatus: { $ref: '#/components/schemas/StayStatus' }
+        legalStatus: { $ref: '#/components/schemas/CompositeLegalStatus' }
+        dataFreshness:
+          type: array
+          items: { $ref: '#/components/schemas/DataFreshness' }
+        assuranceWarning:
+          type: string
+          description: |
+            ปรากฏเมื่อ assuranceLevel < 3 — เตือนว่าห้ามใช้เป็นหลักฐานเดียวในการออกคำสั่งทางปกครอง
+
+    IdentityResolveRequest:
+      type: object
+      properties:
+        externalIdentifiers:
+          type: array
+          items:
+            type: object
+            required: [system, value]
+            properties:
+              system:
+                type: string
+                enum: [PASSPORT, THAI_ID_13, PINK_CARD, WORK_PERMIT, SSO, TDAC, EVISA]
+              value: { type: string }
+              issuingCountry: { type: string }
+        personAttributes:
+          type: object
+          properties:
+            givenName: { type: string }
+            familyName: { type: string }
+            nameInNativeScript: { type: string }
+            dateOfBirth: { type: string, format: date }
+            dateOfBirthIsApproximate:
+              type: boolean
+              description: ตั้งเป็น true เมื่อวัน-เดือนเป็นค่าตั้งต้น (เช่น 01/01) เพื่อให้อัลกอริทึมลดน้ำหนัก
+            sex: { type: string, enum: [M, F, X, UNKNOWN] }
+            nationalityCode: { type: string }
+
+    IdentityResolveResult:
+      type: object
+      properties:
+        fnId: { type: string }
+        outcome:
+          type: string
+          enum: [MATCHED_DETERMINISTIC, MATCHED_PROBABILISTIC, QUEUED_FOR_REVIEW, CREATED_NEW]
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        matchFeatures:
+          type: object
+          description: ฟีเจอร์และน้ำหนักที่ใช้ตัดสิน — จำเป็นต่อการอธิบายและการอุทธรณ์
+        reviewTaskId: { type: string, format: uuid }
+
+    StayStatus:
+      type: object
+      properties:
+        visaClass: { type: string }
+        admittedAt: { type: string, format: date-time }
+        permittedUntil: { type: string, format: date }
+        daysRemaining: { type: integer }
+        nextNotificationDue:
+          type: string
+          format: date
+          description: วันครบกำหนดแจ้ง 90 วัน (ตม.47) คำนวณโดยระบบจากบันทึกเข้า-ออกจริง
+        notificationWindowOpens: { type: string, format: date }
+        notificationWindowCloses: { type: string, format: date }
+        entriesThisCalendarYear:
+          type: integer
+          description: ใช้ตรวจเพดานการเข้าด้วยสิทธิยกเว้นการตรวจลงตรา
+        overstayRisk:
+          type: string
+          enum: [NONE, LOW, MEDIUM, HIGH]
+          description: |
+            สถานะ "เสี่ยง" ไม่ใช่ "อยู่เกินกำหนดแล้ว" — ใช้เพื่อจัดลำดับการช่วยเหลือเท่านั้น
+        isOverstay:
+          type: boolean
+          description: ข้อเท็จจริงว่าอยู่เกินกำหนดแล้วหรือไม่ (แยกจาก overstayRisk อย่างชัดเจน)
+        dataFreshness: { $ref: '#/components/schemas/DataFreshness' }
+
+    Tm47Request:
+      type: object
+      required: [fnId]
+      properties:
+        fnId: { type: string }
+        confirmExisting:
+          type: boolean
+          default: true
+          description: ยืนยันที่อยู่เดิม — เส้นทางที่ผู้ใช้ส่วนใหญ่ใช้ ใช้เวลาไม่ถึง 30 วินาที
+        newAddress: { $ref: '#/components/schemas/Address' }
+        submittedBy:
+          type: string
+          enum: [SELF, AUTHORISED_AGENT]
+        agentAuthorisationRef: { type: string }
+
+    Tm30Request:
+      type: object
+      required: [mode, address]
+      properties:
+        mode:
+          type: string
+          enum: [PROVIDER, BULK, PMS_API, DUAL_CONFIRM]
+        providerId: { type: string }
+        address: { $ref: '#/components/schemas/Address' }
+        occupants:
+          type: array
+          items:
+            type: object
+            properties:
+              fnId: { type: string }
+              passportNumber: { type: string }
+              checkInAt: { type: string, format: date-time }
+              expectedCheckOutAt: { type: string, format: date-time }
+
+    Address:
+      type: object
+      properties:
+        line1: { type: string }
+        subDistrictCode: { type: string, description: รหัสตำบลตามมาตรฐานกรมการปกครอง }
+        districtCode: { type: string }
+        provinceCode: { type: string }
+        postalCode: { type: string }
+
+    NotificationReceipt:
+      type: object
+      properties:
+        receiptId: { type: string }
+        noticeType: { type: string, enum: [TM30, TM47] }
+        submittedAt: { type: string, format: date-time }
+        acknowledgedBySourceSystem:
+          type: boolean
+          description: ระบบของสำนักงานตรวจคนเข้าเมืองบันทึกแล้วหรือไม่
+        credentialId:
+          type: string
+          description: Verifiable Credential ที่ออกให้เป็นหลักฐาน ตรวจสอบออฟไลน์ได้
+        nextDueDate: { type: string, format: date }
+
+    EmploymentApplication:
+      type: object
+      required: [employerId, worker, occupationCode, worksiteAddress]
+      properties:
+        employerId: { type: string }
+        worker:
+          $ref: '#/components/schemas/IdentityResolveRequest'
+        occupationCode: { type: string, description: ISCO-08 หรือรหัสอาชีพกรมการจัดหางาน }
+        worksiteAddress: { $ref: '#/components/schemas/Address' }
+        contractStartDate: { type: string, format: date }
+        monthlyWage: { type: number }
+        recruitmentFeeCharged:
+          type: number
+          description: ค่าใช้จ่ายที่แรงงานถูกเรียกเก็บ — ใช้ตรวจสอบความโปร่งใสของนายหน้า (FR-M05-09)
+
+    FanoutReceipt:
+      type: object
+      properties:
+        applicationId: { type: string }
+        submittedOnce: { type: boolean, description: ยืนยันหลักการ Once-Only }
+        downstream:
+          type: array
+          items:
+            type: object
+            properties:
+              agency: { type: string, enum: [DOE, IMMIGRATION, SSO] }
+              status: { type: string, enum: [QUEUED, SENT, ACCEPTED, REJECTED, UNAVAILABLE] }
+              referenceNumber: { type: string }
+              message: { type: string }
+
+    EligibilityResult:
+      type: object
+      description: |
+        **schema นี้จงใจไม่มีฟิลด์ข้อมูลสุขภาพใด ๆ**
+        การทดสอบ PG-6 ตรวจสอบว่า response ไม่มีฟิลด์อื่นนอกจากที่ระบุนี้
+      required: [eligible]
+      properties:
+        eligible: { type: boolean }
+        schemes:
+          type: array
+          items:
+            type: string
+            enum: [SSO_SECTION_33, WORKMENS_COMPENSATION, MIGRANT_HEALTH_INSURANCE, PRIVATE_INSURANCE, NONE]
+        coverageUntil: { type: string, format: date }
+        dataFreshness: { $ref: '#/components/schemas/DataFreshness' }
+
+    CompositeLegalStatus:
+      type: object
+      properties:
+        overall:
+          type: string
+          enum: [LAWFUL, EXPIRING_SOON, LAPSED, DISPUTED, UNKNOWN]
+        reasons:
+          type: array
+          description: เหตุผลว่าสถานะนี้มาจากเอกสารใด — บังคับ ไม่ส่งสถานะโดยไม่มีเหตุผล
+          items:
+            type: object
+            properties:
+              documentType:
+                type: string
+                enum: [PASSPORT, VISA, WORK_PERMIT, PINK_CARD, REENTRY_PERMIT, HEALTH_INSURANCE]
+              status: { type: string }
+              expiryDate: { type: string, format: date }
+              sourceSystem: { type: string }
+        underDispute:
+          type: boolean
+          description: |
+            เมื่อเป็น true ห้ามใช้ข้อมูลนี้เป็นฐานในการออกคำสั่งทางปกครอง (FR-M08-07)
+        dataFreshness:
+          type: array
+          items: { $ref: '#/components/schemas/DataFreshness' }
+
+    LocationAssuranceRequest:
+      type: object
+      required: [fnId, level, legalBasisCode, effectiveFrom]
+      properties:
+        fnId: { type: string }
+        level:
+          type: string
+          enum: [L0, L1, L2, L3]
+        legalBasisCode: { type: string }
+        effectiveFrom: { type: string, format: date-time }
+        expiresAt:
+          type: string
+          format: date-time
+          description: บังคับเมื่อ level เป็น L2 หรือ L3 — ระบบหยุดเก็บข้อมูลอัตโนมัติเมื่อถึงเวลานี้
+        consentId:
+          type: string
+          format: uuid
+          description: บังคับเมื่อ level = L2
+        orderRef:
+          type: string
+          description: เลขที่คำสั่ง — **บังคับเมื่อ level = L3 ไม่มีทางอื่นที่จะตั้ง L3 ได้**
+        issuingAuthority:
+          type: string
+          description: หน่วยงานผู้ออกคำสั่ง — บังคับเมื่อ level = L3
+        approvedBy:
+          type: string
+          description: ผู้อนุมัติ — บังคับเมื่อ level เป็น L2 หรือ L3
+
+    RiskAssessment:
+      type: object
+      required: [dimension, score, band, explanation, permittedUses, prohibitedUses]
+      properties:
+        assessmentId: { type: string, format: uuid }
+        dimension:
+          type: string
+          enum:
+            - OVERSTAY_RISK
+            - DOC_INCONSISTENCY
+            - COVERAGE_GAP
+            - EMPLOYER_COMPLIANCE
+            - EXPLOITATION_INDICATOR
+            - NETWORK_ANOMALY
+        score: { type: number, minimum: 0, maximum: 1 }
+        band: { type: string, enum: [LOW, MEDIUM, HIGH] }
+        explanation:
+          type: object
+          description: |
+            **บังคับ** — ปัจจัยที่มีผลพร้อมน้ำหนัก ทั้งปัจจัยที่เพิ่มและลดคะแนน
+            หากสร้างคำอธิบายไม่ได้ ระบบจะไม่บันทึกและไม่ส่งคืนคะแนน
+          properties:
+            factors:
+              type: array
+              items:
+                type: object
+                properties:
+                  label: { type: string }
+                  contribution: { type: number, description: ค่าบวกคือเพิ่มคะแนน ค่าลบคือลดคะแนน }
+            method: { type: string, example: SHAP }
+        permittedUses:
+          type: array
+          items: { type: string }
+          example: [PRIORITISE_OUTREACH, ADJUST_NOTIFICATION_INTENSITY]
+        prohibitedUses:
+          type: array
+          items: { type: string }
+          example: [DENY_ENTRY, DENY_EXTENSION, ISSUE_ADMINISTRATIVE_ORDER, SHARE_WITH_EMPLOYER]
+        modelId: { type: string }
+        modelVersion: { type: string }
+        computedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        humanReviewRequired:
+          type: boolean
+          description: เมื่อเป็น true ต้องมีเจ้าหน้าที่ทบทวนก่อนดำเนินการใด ๆ
+        appealUrl:
+          type: string
+          format: uri
+          description: ช่องทางให้เจ้าของข้อมูลขอคำอธิบายและโต้แย้ง
+
+    AccessLogEntry:
+      type: object
+      properties:
+        occurredAt: { type: string, format: date-time }
+        accessingAgency: { type: string }
+        purposeCode: { type: string }
+        purposeDescription:
+          type: string
+          description: คำอธิบายวัตถุประสงค์ในภาษาที่ผู้ใช้เลือก
+        fieldsAccessed:
+          type: array
+          items: { type: string }
+        operation: { type: string, enum: [READ, WRITE, EXPORT] }
